@@ -59,8 +59,12 @@ mkdir -p /home/bmidgley/ryzen32gb/build
 3. Build shifter-780m in `build/shifter-780m`
 4. Download Qwen4 SHI4 weights and the engram table
 5. Start the OpenAI-compatible server on `127.0.0.1:8000`
-6. Open WebUI, Pi, and Hermes against that `/v1` endpoint
-7. Install systemd units so Qwen4 and Open WebUI start on boot
+6. Open WebUI against that `/v1` endpoint
+7. Pi against that `/v1` endpoint
+8. Hermes against that `/v1` endpoint
+9. Install systemd units so Qwen4 and Open WebUI start on boot
+10. Daily start
+11. Optional: publish Open WebUI through the existing Cloudflare Tunnel
 
 Keep ROCm, HIP, CUDA, and AMDVLK off this machine. The GPU path is Mesa RADV.
 
@@ -424,7 +428,7 @@ These are system units under `/etc/systemd/system`, owned by user `bmidgley`. Us
 The unit files live in this repo:
 
 - `systemd/qwen4.service` starts `scripts/serve-qwen4.sh` with RADV, Q8 KV, `--capacity 65536`, `--kv-budget 65536`, and `--mmproj none`
-- `systemd/open-webui.service` waits until `http://127.0.0.1:8000/v1/models` answers, then starts Open WebUI on `127.0.0.1:8080`
+- `systemd/open-webui.service` waits until `http://127.0.0.1:8000/v1/models` answers, then starts Open WebUI on `127.0.0.1:8080` with `ENABLE_PERSISTENT_CONFIG=true` and `ENABLE_SIGNUP=false`
 - `systemd/wait-for-qwen4.sh` is that wait loop
 - `systemd/install-boot-services.sh` copies the units into `/etc/systemd/system` and enables them
 
@@ -471,7 +475,7 @@ systemctl is-active qwen4.service open-webui.service
 curl -s http://127.0.0.1:8000/v1/models
 ```
 
-3. Open `http://127.0.0.1:8080` for browser chat.
+3. Open `http://127.0.0.1:8080` for browser chat. If the optional Cloudflare route is in place, `https://plan9.dangernaut.com` also works.
 4. Use `pi` in a project directory, or `hermes` for the personal agent.
 
 If a service is down:
@@ -481,6 +485,71 @@ sudo systemctl start qwen4.service open-webui.service
 ```
 
 One Qwen4 server is enough. The three clients share it.
+
+## 11. Optional: external routing
+
+This section is optional. Local chat still uses `http://127.0.0.1:8080`. Cursor Remote can also forward that port. Use the Cloudflare Tunnel when you want a normal HTTPS URL from any browser.
+
+This machine already runs `cloudflared.service`. The tunnel is remotely managed. The original route is SSH only:
+
+```text
+r7.dangernaut.com -> ssh://localhost:22
+```
+
+Keep Open WebUI on loopback. Do not bind it to `0.0.0.0` and do not open port 8080 on the LAN. `cloudflared` reaches `http://localhost:8080` on the same host.
+
+Signup stays off. Admins can still add users from Admin Panel, Users, Add User.
+
+### Add the public hostname
+
+In the Cloudflare dashboard, open the existing tunnel, then add a published application route. Leave the SSH route in place.
+
+| Field | Value on this machine |
+| --- | --- |
+| Subdomain | `plan9` |
+| Domain | `dangernaut.com` |
+| Service URL | `http://localhost:8080` |
+
+Save the route. `cloudflared` picks up the new ingress without a local config file. After the update, the tunnel should list:
+
+```text
+r7.dangernaut.com -> ssh://localhost:22
+plan9.dangernaut.com -> http://localhost:8080
+```
+
+Confirm the service received it:
+
+```sh
+journalctl -u cloudflared.service -b --no-pager | grep 'Updated to new configuration'
+```
+
+### Set the Open WebUI public URL
+
+With persistent config on, save the public URL in Open WebUI. In Admin Panel, Settings, General, set the WebUI URL to `https://plan9.dangernaut.com`. Or write the same value into the database:
+
+```sh
+python - <<'PY'
+import json, sqlite3, time
+con = sqlite3.connect('/home/bmidgley/.local/share/open-webui/webui.db')
+con.execute(
+    "INSERT INTO config(key, value, updated_at) VALUES (?, ?, ?) "
+    "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+    ('webui.url', json.dumps('https://plan9.dangernaut.com'), int(time.time())),
+)
+con.commit()
+PY
+```
+
+### Check the public route
+
+```sh
+curl -sS -o /dev/null -w '%{http_code}\n' https://plan9.dangernaut.com
+curl -sS https://plan9.dangernaut.com/api/config
+```
+
+Expect HTTP 200, Open WebUI HTML, and `"enable_signup": false`. The browser should show the sign-in page.
+
+Cloudflare Access can sit in front of the hostname if the login page should not be public. Free and Pro plans also cap request bodies at 100 MB, and a non-streaming request that does not start a response within 100 seconds can fail with 524. Streamed chat replies are fine.
 
 ## Disk and memory budget
 

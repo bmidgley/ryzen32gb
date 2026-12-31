@@ -10,7 +10,8 @@ Group=bmidgley
 WorkingDirectory=/home/bmidgley/ryzen32gb/build/open-webui
 Environment=HOME=/home/bmidgley
 Environment=DATA_DIR=/home/bmidgley/.local/share/open-webui
-Environment=ENABLE_PERSISTENT_CONFIG=false
+Environment=ENABLE_PERSISTENT_CONFIG=true
+Environment=ENABLE_SIGNUP=false
 Environment=ENABLE_OLLAMA_API=false
 Environment=ENABLE_OPENAI_API=true
 Environment=OPENAI_API_BASE_URL=http://127.0.0.1:8000/v1
