@@ -34,6 +34,11 @@ ryzen32gb/
   README.md
   arch.md
   .gitignore
+  systemd/                        # boot units for Qwen4 and Open WebUI
+    qwen4.service
+    open-webui.service
+    wait-for-qwen4.sh
+    install-boot-services.sh
   build/                          # gitignored
     shifter-780m/                 # clone, make, uv venv, models
     open-webui/                   # Python 3.12 venv
@@ -55,6 +60,7 @@ mkdir -p /home/bmidgley/ryzen32gb/build
 4. Download Qwen4 SHI4 weights and the engram table
 5. Start the OpenAI-compatible server on `127.0.0.1:8000`
 6. Open WebUI, Pi, and Hermes against that `/v1` endpoint
+7. Install systemd units so Qwen4 and Open WebUI start on boot
 
 Keep ROCm, HIP, CUDA, and AMDVLK off this machine. The GPU path is Mesa RADV.
 
@@ -93,6 +99,7 @@ sudo pacman -S --needed \
   python uv \
   nodejs npm \
   ffmpeg \
+  libatomic \
   ripgrep fd tmux \
   zram-generator \
   firefox
@@ -151,7 +158,7 @@ This install currently has no swap. Add compressed RAM swap for the leftover OS 
 ```sh
 printf '%s\n' '[zram0]' 'zram-size = ram / 2' 'compression-algorithm = zstd' | sudo tee /etc/systemd/zram-generator.conf
 sudo systemctl daemon-reload
-sudo systemctl start /dev/zram0
+sudo systemctl start systemd-zram-setup@zram0.service
 swapon --show
 ```
 
@@ -164,12 +171,12 @@ ls /usr/share/vulkan/icd.d/
 vulkaninfo --summary
 ```
 
-Expect `radeon_icd.x86_64.json` and a device named for the 780M / RADV. `driverName` should be `radv`. `apiVersion` should be 1.4 or newer.
+Expect `radeon_icd.json` and a device named for the 780M / RADV. `driverName` should be `radv`. `apiVersion` should be 1.4 or newer.
 
 If more than one ICD is present:
 
 ```sh
-export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
 ```
 
 Put that export in the shell profile used to start the server.
@@ -255,7 +262,7 @@ Start the server from the clone. Bind loopback only. Cap context at 65536 so Her
 
 ```sh
 cd /home/bmidgley/ryzen32gb/build/shifter-780m
-export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
 export ENGINE_KV_Q8=1
 ./scripts/serve-qwen4.sh --capacity 65536 --kv-budget 65536 --mmproj none
 ```
@@ -278,7 +285,7 @@ curl -s http://127.0.0.1:8000/v1/chat/completions \
 
 The model id for clients is `qwen4-35b-a3b-shi4`.
 
-Leave this server running. Open WebUI, Pi, and Hermes all use the same `/v1` URL.
+Leave this server running for the first bring-up. Open WebUI, Pi, and Hermes all use the same `/v1` URL. After the clients work, install the boot services in step 9 so this process is no longer started by hand.
 
 If the machine is tight on RAM after the model loads, stop extra clients and keep `--capacity 65536`. Do not raise context until `free -h` still shows spare memory after a long chat.
 
@@ -310,7 +317,7 @@ Open `http://127.0.0.1:8080`, create the local admin account, then:
 3. API key empty, or any placeholder if the form requires one
 4. Save and select `qwen4-35b-a3b-shi4`
 
-The Qwen4 server must already be listening on port 8000.
+The Qwen4 server must already be listening on port 8000. After the first chat works, install the boot services in step 9.
 
 ## 7. Pi
 
@@ -408,20 +415,70 @@ hermes gateway setup
 
 Hermes can later hand coding work to Pi. Get both clients talking to Qwen4 first.
 
-## 9. Daily start
+## 9. Boot services
 
-1. Confirm GTT is still about 24 GiB.
-2. Start Qwen4:
+Qwen4 and Open WebUI run as system services. They start at boot, before login, and restart if the process exits on failure. Pi and Hermes stay interactive clients.
+
+These are system units under `/etc/systemd/system`, owned by user `bmidgley`. User lingering is not required.
+
+The unit files live in this repo:
+
+- `systemd/qwen4.service` starts `scripts/serve-qwen4.sh` with RADV, Q8 KV, `--capacity 65536`, `--kv-budget 65536`, and `--mmproj none`
+- `systemd/open-webui.service` waits until `http://127.0.0.1:8000/v1/models` answers, then starts Open WebUI on `127.0.0.1:8080`
+- `systemd/wait-for-qwen4.sh` is that wait loop
+- `systemd/install-boot-services.sh` copies the units into `/etc/systemd/system` and enables them
+
+Stop any manual Qwen4 or Open WebUI process first so ports 8000 and 8080 are free. Then install:
 
 ```sh
-cd /home/bmidgley/ryzen32gb/build/shifter-780m
-export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json
-export ENGINE_KV_Q8=1
-./scripts/serve-qwen4.sh --capacity 65536 --kv-budget 65536 --mmproj none
+sudo /home/bmidgley/ryzen32gb/systemd/install-boot-services.sh
+sudo systemctl start qwen4.service open-webui.service
 ```
 
-3. Start Open WebUI if a browser session is needed.
+Cold load of Qwen4 still takes about 40 seconds. Open WebUI waits for that.
+
+Check status:
+
+```sh
+systemctl status qwen4.service open-webui.service
+curl -s http://127.0.0.1:8000/v1/models
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080
+```
+
+Useful controls:
+
+```sh
+sudo systemctl restart qwen4.service
+sudo systemctl restart open-webui.service
+sudo systemctl stop open-webui.service qwen4.service
+journalctl -u qwen4.service -u open-webui.service -f
+```
+
+If a unit file in this repo changes, copy it again and reload:
+
+```sh
+sudo /home/bmidgley/ryzen32gb/systemd/install-boot-services.sh
+sudo systemctl restart qwen4.service open-webui.service
+```
+
+## 10. Daily start
+
+1. Confirm GTT is still about 24 GiB.
+2. Confirm the boot services are up:
+
+```sh
+systemctl is-active qwen4.service open-webui.service
+curl -s http://127.0.0.1:8000/v1/models
+```
+
+3. Open `http://127.0.0.1:8080` for browser chat.
 4. Use `pi` in a project directory, or `hermes` for the personal agent.
+
+If a service is down:
+
+```sh
+sudo systemctl start qwen4.service open-webui.service
+```
 
 One Qwen4 server is enough. The three clients share it.
 
@@ -447,3 +504,4 @@ Downloads need about 43 GB plus the shifter clone and Open WebUI venv. The NVMe 
 - Open WebUI at `http://127.0.0.1:8080` completes a chat
 - Pi `/model` can select the same model and edit a file in this repo
 - Hermes completes a CLI chat against `http://127.0.0.1:8000/v1`
+- `qwen4.service` and `open-webui.service` are enabled and survive reboot

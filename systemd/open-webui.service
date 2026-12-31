@@ -1,0 +1,26 @@
+[Unit]
+Description=Open WebUI
+After=qwen4.service
+Wants=qwen4.service
+
+[Service]
+Type=simple
+User=bmidgley
+Group=bmidgley
+WorkingDirectory=/home/bmidgley/ryzen32gb/build/open-webui
+Environment=HOME=/home/bmidgley
+Environment=DATA_DIR=/home/bmidgley/.local/share/open-webui
+Environment=ENABLE_PERSISTENT_CONFIG=false
+Environment=ENABLE_OLLAMA_API=false
+Environment=ENABLE_OPENAI_API=true
+Environment=OPENAI_API_BASE_URL=http://127.0.0.1:8000/v1
+Environment=OPENAI_API_KEY=local
+ExecStartPre=/home/bmidgley/ryzen32gb/systemd/wait-for-qwen4.sh
+ExecStart=/home/bmidgley/ryzen32gb/build/open-webui/.venv/bin/open-webui serve --host 127.0.0.1 --port 8080
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=240
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

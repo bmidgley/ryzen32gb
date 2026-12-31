@@ -1,0 +1,22 @@
+[Unit]
+Description=Qwen4 inference server (shifter-780m)
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=bmidgley
+Group=bmidgley
+SupplementaryGroups=video render
+WorkingDirectory=/home/bmidgley/ryzen32gb/build/shifter-780m
+Environment=HOME=/home/bmidgley
+Environment=VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
+Environment=ENGINE_KV_Q8=1
+ExecStart=/home/bmidgley/ryzen32gb/build/shifter-780m/scripts/serve-qwen4.sh --capacity 65536 --kv-budget 65536 --mmproj none
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=180
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target
