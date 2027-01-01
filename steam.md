@@ -2,13 +2,13 @@
 
 SteamOS install of the stack in [README.md](README.md) on this machine.
 
-This file is the install plan. Run the steps in order. Commands that change the system need `sudo`. Keep the SteamOS image read-only. An ext4 SD card is required for the build. Compiler work, Distrobox image layers, and compile output live on that card. Qwen4 weights, the engram table, and the running servers live on NVMe.
+This file is the install plan. Run the steps in order. Commands that change the system need `sudo`. Host `sudo` asks for the `deck` password. Distrobox `sudo` is passwordless after the first enter. Keep the SteamOS image read-only. An ext4 SD card is required for the build. Clone, compile, and the SD Python environment live on that card. Distrobox image layers stay on NVMe. Qwen4 weights, the engram table, and the running servers live on NVMe.
 
 ## This machine
 
-Checked 2027-01-01.
+Checked 2027-01-01 before the install.
 
-| Item | Current state |
+| Item | State before install |
 | --- | --- |
 | Host | `steamdeck`, Lenovo Legion Go (`83N6`), SteamOS `3.9.10` (`holo`, stable), kernel `7.2.15-valve-stable3.9-3-1-neptune-72` |
 | CPU | AMD Ryzen Z1 Extreme, 8 cores / 16 threads |
@@ -18,7 +18,7 @@ Checked 2027-01-01.
 | Disk | 954 GB NVMe. `/` is 5.0 GB btrfs with about 836 MB free. `/home` is 941 GB ext4 with about 859 GB free |
 | SD card | Required. 29.1 GiB ext4, label `00000`, UUID `67206c76-e272-4da0-bcfa-f72bd690a894`, mounted at `/run/media/deck/00000`, about 29 GiB free |
 | Firmware | `linux-firmware-neptune`, `amd-ucode-neptune` |
-| Boot | GRUB on the EFI partition. Kernel cmdline currently has `ttm.pages_min=2097152` and no `ttm.pages_limit` |
+| Boot | GRUB on the EFI partition. Kernel cmdline had `ttm.pages_min=2097152` and no `ttm.pages_limit` |
 | GPU memory | BIOS UMA 512 MiB, GTT about 15.32 GiB (`ttm.pages_limit=4014742`) |
 | User | `deck` in `wheel`, password set, not in `video` or `render` |
 | Locale | `LANG=en_US.UTF-8` |
@@ -28,21 +28,36 @@ Checked 2027-01-01.
 | Missing | Host compiler, CMake, Vulkan headers, uv, Node, a browser. No Distrobox container yet. No Flatpak apps yet. SD card is present and is required for the build |
 | Image | `steamos-readonly` is enabled. `/usr` is replaced on SteamOS updates |
 
+Checked again after the GTT reboot later the same day.
+
+| Item | State after setup |
+| --- | --- |
+| Boot | `ttm.pages_min=2097152` and `ttm.pages_limit=6291456`. Drop-ins `/etc/default/grub.d/gtt.cfg` and `/etc/atomic-update.conf.d/gtt.conf` |
+| GPU memory | BIOS UMA 512 MiB, GTT 24 GiB (`25769803776`). Kernel log: `24576M of GTT memory ready` |
+| User | `deck` in `wheel`, `video`, and `render`. Linger `yes` |
+| Disk | `/home` about 800 GB free after the 41 GB model set. `/` still about 836 MB free |
+| SD card | Still mounted at `/run/media/deck/00000`. Clone and `build/engine` are on the card |
+| Browser | User Flatpak Firefox `org.mozilla.firefox` |
+| Distrobox | `arch-build` and `arch` on NVMe graphroot `/home/deck/.local/share/containers/storage` |
+| Runtime | Engine and venvs under `/home/deck/ryzen32gb/build/`. User `qwen4.service` and `open-webui.service` enabled. Qwen4 at `127.0.0.1:8000`, Open WebUI at `127.0.0.1:8080` |
+
 Qwen4 SHI4 needs about 23 GiB resident. Default GTT is about half of RAM, so the GPU cannot map the model until GTT is raised.
 
 SteamOS extra currently offers `vulkan-headers` 1.4.350. shifter-780m needs Vulkan headers 1.4.363 or newer so `glslc` accepts `GL_EXT_integer_dot_product`. Build inside rolling Arch Distrobox, where those headers are current. The 5 GB root filesystem also has no room for a host toolchain.
 
 ## Layout
 
-The SD card is required. Use it for the slow, rebuildable work: Distrobox image layers, the compiler toolchain, `make` output, and the Python environments created during install. Keep Qwen4 weights, the engram table, Open WebUI chat data, and the runtime copies of the engine and venvs on NVMe `/home`. The 29 GiB card cannot hold the 43 GB model set, and the engram table needs NVMe random I/O while the server runs.
+The SD card is required. Use it for the slow, rebuildable work: the shifter clone, `make` output, and the Python environment created during install. Keep Distrobox image layers, Qwen4 weights, the engram table, Open WebUI chat data, and the runtime copies of the engine and venvs on NVMe `/home`. The 29 GiB card cannot hold the 43 GB model set, and the engram table needs NVMe random I/O while the server runs.
+
+SteamOS automounts the card `nosuid,nodev`. Rootless Distrobox uses Podman `keep-id`. A container whose rootfs sits on that SD mount fails to start with `crun: readlink: No such file or directory`. Leave Podman graphroot on NVMe. Pass the card into the build Distrobox with `--volume`.
 
 SteamOS automounts the card by volume label at `/run/media/deck/00000`. Use that path. Confirm the card by UUID `67206c76-e272-4da0-bcfa-f72bd690a894` before writing to it.
 
 ```
 /run/media/deck/00000/                 # required SD card, build only
-  containers/                     # Podman graphroot for the build Distrobox
   build/
     shifter-780m/                 # clone, make, uv venv used for the download
+/home/deck/.local/share/containers/storage/  # Distrobox image layers
 ryzen32gb/
   README.md
   arch.md
@@ -71,7 +86,7 @@ Pi and Hermes install under the home directory (`~/.local` and `~/.hermes`). The
 
 1. Host prep: groups, PATH, Flatpak Firefox, SD card, GTT, linger
 2. Confirm Mesa RADV / Vulkan on the 780M
-3. Create the build Arch Distrobox on the SD card and install the compiler, CMake, Vulkan development tools, Python, and uv
+3. Create the build Arch Distrobox on NVMe, bind the SD card, and install the compiler, CMake, Vulkan development tools, Python, and uv
 4. Build shifter-780m on the SD card from the Distrobox
 5. Download Qwen4 SHI4 weights and the engram table onto NVMe
 6. Copy the runtime engine to NVMe, recreate the venvs there, and create the runtime Distrobox
@@ -110,11 +125,15 @@ source "$HOME/.bashrc"
 
 ### Browser
 
-Open WebUI needs a browser. Install Firefox from Flathub. Flatpak apps live under the home directory and survive SteamOS updates:
+Open WebUI needs a browser. Flathub is a system remote on this SteamOS image. A system install needs polkit rights the SSH session did not have. Add a user Flathub remote and install Firefox for `deck`. Flatpak apps live under the home directory and survive SteamOS updates:
 
 ```sh
-flatpak install -y flathub org.mozilla.firefox
+flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install -y --user flathub org.mozilla.firefox
+flatpak run org.mozilla.firefox
 ```
+
+`firefox` is not on `PATH`. Start it with `flatpak run org.mozilla.firefox`.
 
 ### SD card
 
@@ -125,30 +144,18 @@ lsblk -o NAME,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINT /dev/mmcblk0
 findmnt /run/media/deck/00000
 df -h /run/media/deck/00000
 touch /run/media/deck/00000/.write-test && rm /run/media/deck/00000/.write-test
-mkdir -p /run/media/deck/00000/containers /run/media/deck/00000/build
+mkdir -p /run/media/deck/00000/build
 ```
 
 Expect label `00000`, ext4, UUID `67206c76-e272-4da0-bcfa-f72bd690a894`, and about 29 GiB free. Steam may already have written `steamapps` and `libraryfolder.vdf` on the card. Leave those files. The build directories sit beside them.
 
-The automount uses `nosuid,nodev`. Compile work is fine with those options. If Podman later refuses overlay storage on the card, remount it for the build:
+The automount uses `nosuid,nodev`. Compile work on the card is fine with those options. Leave Podman graphroot on NVMe:
 
 ```sh
-sudo mount -o remount,exec,suid,dev /run/media/deck/00000
-```
-
-Point rootless Podman at the card for the build Distrobox:
-
-```sh
-mkdir -p "$HOME/.config/containers"
-cat > "$HOME/.config/containers/storage.conf" <<'EOF'
-[storage]
-driver = "overlay"
-graphroot = "/run/media/deck/00000/containers/storage"
-EOF
 podman info --format '{{.Store.GraphRoot}}'
 ```
 
-Expect `/run/media/deck/00000/containers/storage`. After the runtime copy in step 6, this file is removed so daily Podman storage returns to NVMe.
+Expect `/home/deck/.local/share/containers/storage`. Distrobox `keep-id` fails at start when graphroot is on the SD card. `--userns=host` can start that container, then `/home/deck` and the card appear as `root:root` inside the box, so `deck` has no write access.
 
 Keep the card inserted for every build and rebuild. After the runtime copy, daily start uses NVMe.
 
@@ -221,13 +228,17 @@ vulkaninfo --summary
 
 Expect `radeon_icd.x86_64.json` and a device named `AMD Ryzen Z1 Extreme (RADV PHOENIX)`. `driverName` should be `radv`. `driverID` should be `DRIVER_ID_MESA_RADV`.
 
-If more than one ICD is present:
+The host ships more than one ICD, including Intel and virtio. Pin RADV on the host with:
 
 ```sh
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json
 ```
 
-Put that export in the Distrobox environment used to start the server.
+Inside the Arch Distrobox the ICD file is `radeon_icd.json`. The host filename is absent there. Using the host path inside the box fails with `Found no drivers`. Pin RADV in the Distrobox with:
+
+```sh
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
+```
 
 Confirm the render node:
 
@@ -246,27 +257,27 @@ pacman -Q mesa vulkan-radeon libdrm vulkan-icd-loader vulkan-tools shaderc
 
 Host `vulkan-radeon` is Mesa 26.2.0-devel, which is new enough for the RADV attention path. Host `libdrm` is 2.4.134. The Distrobox will install its own Mesa, `libdrm`, and Vulkan headers and will talk to the same host kernel through `/dev/dri`.
 
-## 3. Build Arch Distrobox on the SD card
+## 3. Build Arch Distrobox
 
-SteamOS already ships Distrobox and rootless Podman. Confirm the SD card is mounted at `/run/media/deck/00000` and that Podman graphroot is `/run/media/deck/00000/containers/storage`. The build container image and layers live on the card.
+SteamOS already ships Distrobox and rootless Podman. Confirm the SD card is mounted at `/run/media/deck/00000` and that Podman graphroot is `/home/deck/.local/share/containers/storage`. The build container image and layers live on NVMe. The clone and compile stay on the card.
 
-Distrobox shares the home directory. The SD card lives outside home, so pass the automount path through as a volume:
+Distrobox shares the home directory. The SD card lives outside home, so pass the automount path through as a volume. Use `--yes` so the first image pull does not wait for a prompt:
 
 ```sh
 findmnt /run/media/deck/00000
 podman info --format '{{.Store.GraphRoot}}'
-distrobox create --name arch-build --image docker.io/library/archlinux:latest \
+distrobox create --yes --name arch-build --image docker.io/library/archlinux:latest \
   --volume /run/media/deck/00000:/run/media/deck/00000:rw
 distrobox enter arch-build
 ```
 
 The first enter finishes user setup inside the container. Inside the box, `/run/media/deck/00000` is the same card and `/home/deck/ryzen32gb` is the same repo tree.
 
-Inside the Distrobox, sync Arch and install the toolchain named in the README:
+Inside the Distrobox, sync Arch and install the toolchain named in the README. Distrobox `sudo` does not ask for the host password. Use `--noconfirm` so `jack` provider questions do not stall the install:
 
 ```sh
-sudo pacman -Syu
-sudo pacman -S --needed \
+sudo pacman -Syu --noconfirm
+sudo pacman -S --needed --noconfirm \
   base-devel gcc make cmake pkgconf \
   mesa vulkan-radeon vulkan-icd-loader vulkan-tools vulkan-headers \
   shaderc libdrm \
@@ -290,11 +301,14 @@ uv --version
 node --version
 pacman -Q mesa vulkan-radeon libdrm vulkan-headers
 ls /usr/share/vulkan/icd.d/
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
 vulkaninfo --summary
 ls -l /dev/dri
 ```
 
-Expect RADV on the 780M from inside the container as well. Distrobox passes `/dev/dri` through for AMD GPUs. The container Mesa can be newer than the host Mesa. The kernel driver stays the host `amdgpu` driver.
+Expect `radeon_icd.json` and RADV on the 780M from inside the container as well. Distrobox passes `/dev/dri` through for AMD GPUs. The container Mesa can be newer than the host Mesa. On this install the box had Mesa 26.3.3 and Vulkan headers 1.4.370. The kernel driver stays the host `amdgpu` driver.
+
+After a reboot the Distrobox containers are stopped. The next `distrobox enter` starts them again.
 
 Leave the Distrobox with `exit` when a later step says to run a command on the host.
 
@@ -321,7 +335,7 @@ make -j"$(nproc)"
 uv sync
 ```
 
-`make` writes `build/engine` and SPIR-V shaders inside the clone. `uv sync` creates `.venv` and installs `huggingface-hub`, which provides the `hf` downloader.
+`make` writes `build/engine` and SPIR-V shaders inside the clone. `uv sync` creates `.venv` and installs `huggingface-hub`, which provides the `hf` downloader. If the uv cache is on NVMe and the venv is on the SD card, uv warns that hardlinks failed and copies instead. That is expected across the two filesystems.
 
 Smoke-check the binary and the GPU from the Distrobox:
 
@@ -388,22 +402,22 @@ rsync -a --exclude models --exclude .venv \
 
 Copied virtualenvs keep absolute paths from the card, so recreate them on NVMe after the runtime Distrobox exists.
 
-Return Podman to NVMe storage and create the runtime Distrobox. The runtime container needs Mesa, Vulkan, and Python. It does not need the compiler set.
+Create the runtime Distrobox on the same NVMe graphroot. The runtime container needs Mesa, Vulkan, and Python. It does not need the compiler set.
 
 ```sh
-rm -f "$HOME/.config/containers/storage.conf"
 podman info --format '{{.Store.GraphRoot}}'
-distrobox create --name arch --image docker.io/library/archlinux:latest
+distrobox create --yes --name arch --image docker.io/library/archlinux:latest
 distrobox enter arch
 ```
 
 Expect graphroot `/home/deck/.local/share/containers/storage`. Inside the runtime Distrobox:
 
 ```sh
-sudo pacman -Syu
-sudo pacman -S --needed \
+sudo pacman -Syu --noconfirm
+sudo pacman -S --needed --noconfirm \
   mesa vulkan-radeon vulkan-icd-loader vulkan-tools \
   libdrm python uv nodejs npm ffmpeg libatomic
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
 vulkaninfo --summary
 cd /home/deck/ryzen32gb/build/shifter-780m
 uv sync
@@ -424,23 +438,25 @@ ls /home/deck/ryzen32gb/build/open-webui/.venv/bin/open-webui
 ls -lh /home/deck/ryzen32gb/build/shifter-780m/models/qwen4/
 ```
 
-The SD card can stay inserted. Daily start uses the NVMe copies and the `arch` container. Rebuilds remount the card, restore the Podman graphroot on the card, and enter `arch-build`.
+The SD card can stay inserted. Daily start uses the NVMe copies and the `arch` container. Rebuilds need the card mounted and `arch-build` entered. Leave Podman graphroot on NVMe.
 
 ## 7. Qwen4 inference server
 
 Start the server from the Distrobox. Distrobox shares the host network, so a bind to `127.0.0.1:8000` is reachable from the host. Cap context at 65536 so Hermes has its 64k minimum without advertising the 200k default. Use Q8 KV to keep the cache inside the leftover GTT. Pass `--mmproj none` until vision is downloaded and memory is proven.
 
-Keep the handheld plugged in. Sleep suspends the server.
+Keep the handheld plugged in. Sleep suspends the server. Load the model only after the GTT reboot in step 1. On the default 15.32 GiB GTT the engine allocated 19.56 GiB and then failed with `vkQueueSubmit` / not enough memory.
+
+Gaming Mode was still running during the successful load. After the model came up, about 4 GiB of RAM remained available and a few hundred MiB of swap was in use. Desktop Mode is still the better first bring-up.
 
 ```sh
 distrobox enter arch
 cd /home/deck/ryzen32gb/build/shifter-780m
-export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
 export ENGINE_KV_Q8=1
 ./scripts/serve-qwen4.sh --capacity 65536 --kv-budget 65536 --mmproj none
 ```
 
-The launcher serves `http://127.0.0.1:8000/v1`. Cold load from NVMe takes about 40 seconds.
+The launcher serves `http://127.0.0.1:8000/v1`. Cold load from NVMe took about 18 seconds. The ready line is `serving qwen4-35b-a3b-shi4 on http://127.0.0.1:8000/v1`. Resident size was 22.48 GiB, with 968 MiB of Q8 KV at 65536 positions.
 
 In a second terminal, on the host or in the Distrobox:
 
@@ -470,15 +486,23 @@ Open WebUI is the browser client. Step 6 already created its venv on NVMe. Keep 
 distrobox enter arch
 cd /home/deck/ryzen32gb/build/open-webui
 DATA_DIR="$HOME/.local/share/open-webui" \
+ENABLE_OLLAMA_API=false \
+ENABLE_OPENAI_API=true \
+OPENAI_API_BASE_URL=http://127.0.0.1:8000/v1 \
+OPENAI_API_KEY=local \
   .venv/bin/open-webui serve --host 127.0.0.1 --port 8080
 ```
 
-On the host, open Firefox at `http://127.0.0.1:8080`, create the local admin account, then:
+The first start downloads the MiniLM embedding model and can take a couple of minutes. Wait until `http://127.0.0.1:8080` returns HTTP 200.
+
+On the host, open Firefox with `flatpak run org.mozilla.firefox`, go to `http://127.0.0.1:8080`, create the local admin account, then:
 
 1. Settings, Connections, add an OpenAI-compatible connection
 2. URL `http://127.0.0.1:8000/v1`
-3. API key empty, or any placeholder if the form requires one
+3. API key empty, or `local` if the form requires one
 4. Save and select `qwen4-35b-a3b-shi4`
+
+Open WebUI stores connections in `~/.local/share/open-webui/webui.db`. The first saved config pointed at `https://api.openai.com/v1` and left Ollama enabled. With persistent config on, later environment variables do not replace that saved URL. Set the local `/v1` connection in the UI, or write the same values into the database and restart Open WebUI. Disable Ollama so the UI stops probing `localhost:11434`.
 
 The Qwen4 server must already be listening on port 8000. After the first chat works, install the boot services in step 11.
 
@@ -494,14 +518,15 @@ mkdir -p "$HOME/.local"
 npm install -g --ignore-scripts --prefix "$HOME/.local" @earendil-works/pi-coding-agent
 ```
 
-`~/.local/bin` must be on `PATH` from step 1. The `pi` launcher needs Node. Export Node and Pi from the Distrobox so a host Konsole can run them:
+`~/.local/bin` must be on `PATH` from step 1. The `pi` launcher is a Node script with `#!/usr/bin/env node`. Export Node and npm from the Distrobox so a host Konsole can run them:
 
 ```sh
 distrobox enter arch
 distrobox-export --bin /usr/bin/node
 distrobox-export --bin /usr/bin/npm
-distrobox-export --bin "$HOME/.local/bin/pi"
 ```
+
+Leave `~/.local/bin/pi` as the npm symlink. `distrobox-export --bin "$HOME/.local/bin/pi"` follows that symlink and overwrites `cli.js` with a wrapper that calls itself. If that happens, reinstall the npm package.
 
 Point Pi at the local server. Create `~/.pi/agent/models.json`:
 
@@ -550,9 +575,20 @@ curl -fsSL https://hermesagent.com/install.sh | bash
 source ~/.bashrc
 ```
 
+A noninteractive install skips `hermes setup` and gateway setup. The installer also adds `~/.local/bin` to `~/.profile` and `~/.bash_profile`.
+
 If `hermes` needs tools that exist only in the Distrobox, run it with `distrobox enter arch -- hermes`.
 
-Configure the custom endpoint:
+Configure the custom endpoint. `hermes config set` works without the interactive picker:
+
+```sh
+hermes config set model.default qwen4-35b-a3b-shi4
+hermes config set model.provider custom
+hermes config set model.base_url http://127.0.0.1:8000/v1
+hermes config set model.context_length 65536
+```
+
+Or use the picker:
 
 ```sh
 hermes model
@@ -612,7 +648,7 @@ Wants=network.target
 Type=simple
 WorkingDirectory=/home/deck/ryzen32gb/build/shifter-780m
 Environment=HOME=/home/deck
-Environment=VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json
+Environment=VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
 Environment=ENGINE_KV_Q8=1
 ExecStart=/usr/bin/distrobox enter arch -- /home/deck/ryzen32gb/build/shifter-780m/scripts/serve-qwen4.sh --capacity 65536 --kv-budget 65536 --mmproj none
 Restart=on-failure
@@ -664,15 +700,18 @@ systemctl --user daemon-reload
 systemctl --user enable --now qwen4.service open-webui.service
 ```
 
-Cold load of Qwen4 still takes about 40 seconds. Open WebUI waits for that.
+Cold load of Qwen4 took about 18 seconds on this machine. Open WebUI waits for that.
 
 Check status:
 
 ```sh
+systemctl --user is-enabled qwen4.service open-webui.service
 systemctl --user status qwen4.service open-webui.service
 curl -s http://127.0.0.1:8000/v1/models
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080
 ```
+
+On this machine both units are enabled. Linger keeps them running after boot.
 
 Useful controls:
 
@@ -751,11 +790,12 @@ Expect read-only enabled, RADV on the 780M, `ttm.pages_limit=6291456` on the ker
 | Vision projector | 899 MB, optional |
 | Context | start at 65536 tokens with `ENGINE_KV_Q8=1` |
 | GTT | 24 GiB after the reboot in step 1 |
-| SD card | required, 29 GiB, build Distrobox and compile output |
-| Runtime Distrobox | a few GiB under `/home` |
+| SD card | required, 29 GiB, shifter clone and compile output |
+| Distrobox layers | a few GiB under `/home/deck/.local/share/containers/storage` |
+| Runtime Distrobox | included in those NVMe layers |
 | OS and clients | the RAM left after GTT |
 
-Downloads need about 43 GB on NVMe for SHI4 and the engram table. The shifter clone, build Distrobox, and compile output stay on the SD card. Runtime copies of the engine and venvs live on `/home`. The 5 GB root filesystem has no room for a host toolchain.
+Downloads need about 43 GB on NVMe for SHI4 and the engram table. The shifter clone and compile output stay on the SD card. Distrobox layers, runtime copies of the engine, and venvs live on `/home`. The 5 GB root filesystem has no room for a host toolchain. After the model is loaded, expect about 4 GiB of RAM still available on this 32 GB machine.
 
 ## Done when
 
@@ -769,6 +809,25 @@ Downloads need about 43 GB on NVMe for SHI4 and the engram table. The shifter cl
 - Pi `/model` can select the same model and edit a file in this repo
 - Hermes completes a CLI chat against `http://127.0.0.1:8000/v1`
 - `/proc/cmdline` contains `ttm.pages_limit=6291456`, and user `qwen4.service` plus `open-webui.service` survive reboot
+
+## Setup notes
+
+These are the points that differed from the first draft of this plan.
+
+- Host `sudo` needs the `deck` password. Distrobox `sudo` does not.
+- Flathub is a system remote. Install Firefox with a user remote, then start it with `flatpak run org.mozilla.firefox`.
+- Keep Podman graphroot on NVMe. Distrobox `keep-id` fails when the rootfs is on the `nodev` SD automount. Bind the card into `arch-build`.
+- Host RADV ICD is `radeon_icd.x86_64.json`. Arch Distrobox RADV ICD is `radeon_icd.json`.
+- Load Qwen4 only after GTT is 24 GiB. The default 15.32 GiB ceiling fails during upload.
+- Cold load from NVMe took about 18 seconds. Resident size was 22.48 GiB.
+- `uv` copies packages when the cache and the SD venv are on different filesystems.
+- Unauthenticated Hugging Face downloads work and print a rate-limit warning.
+- Open WebUI persistent config can keep the default OpenAI URL. Point it at `http://127.0.0.1:8000/v1` and turn Ollama off.
+- Export Distrobox `node` and `npm`. Leave `~/.local/bin/pi` as the npm symlink.
+- After reboot, Distrobox containers are stopped until the next enter.
+- User units are in `~/.config/systemd/user`. Enable them after a hand-started server is stopped.
+- Persist is on. Linger is `yes`. `qwen4.service` and `open-webui.service` are enabled and start at boot. Daily start and stop use `systemctl --user`.
+- A leftover Open WebUI process can keep port 8080 even after `pkill` on the venv path. The live argv is `.venv/bin/open-webui serve`. Stop that process, then start `open-webui.service`.
 
 ## Starting and stopping the model
 
@@ -825,7 +884,7 @@ Then open Firefox at `http://127.0.0.1:8080`.
 Stop Open WebUI first if it is running, then stop Qwen4. In the serve terminals, Ctrl-C is enough. From another terminal:
 
 ```sh
-pkill -f '/home/deck/ryzen32gb/build/open-webui/.venv/bin/open-webui serve'
+pkill -f 'open-webui serve --host 127.0.0.1 --port 8080'
 pkill -f '/home/deck/ryzen32gb/build/shifter-780m/scripts/serve-qwen4.sh'
 ```
 
@@ -841,7 +900,7 @@ Idle GTT use returns to a few hundred MiB. The 24 GiB ceiling stays in place.
 
 ### Start and stop with the user services
 
-After step 11, linger keeps the user services running across boot. Prefer these commands for daily start and stop:
+After step 11, linger keeps the user services running across boot. Both units are enabled on this machine. Prefer these commands for daily start and stop:
 
 ```sh
 systemctl --user start qwen4.service open-webui.service
