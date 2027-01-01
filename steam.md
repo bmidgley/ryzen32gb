@@ -769,3 +769,103 @@ Downloads need about 43 GB on NVMe for SHI4 and the engram table. The shifter cl
 - Pi `/model` can select the same model and edit a file in this repo
 - Hermes completes a CLI chat against `http://127.0.0.1:8000/v1`
 - `/proc/cmdline` contains `ttm.pages_limit=6291456`, and user `qwen4.service` plus `open-webui.service` survive reboot
+
+## Starting and stopping the model
+
+Daily start uses the NVMe runtime copies and the `arch` Distrobox. Leave GTT at 24 GiB. Stop the model before gaming so the 22.5 GiB resident set and a game do not share the same RAM. Keep the handheld awake and on AC power while the model is loaded. Suspend drops the server.
+
+Confirm GTT before a start:
+
+```sh
+tr ' ' '\n' < /proc/cmdline | grep '^ttm.pages_limit='
+cat /sys/class/drm/card0/device/mem_info_gtt_total
+```
+
+Expect `ttm.pages_limit=6291456` and GTT total `25769803776` (24 GiB).
+
+### Start by hand
+
+Use this path when the user services are stopped, or during the first bring-up. Inside the Arch Distrobox the RADV ICD is `radeon_icd.json`.
+
+```sh
+distrobox enter arch
+cd /home/deck/ryzen32gb/build/shifter-780m
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
+export ENGINE_KV_Q8=1
+./scripts/serve-qwen4.sh --capacity 65536 --kv-budget 65536 --mmproj none
+```
+
+Cold load from NVMe took about 18 seconds on this machine. The log line to wait for is:
+
+```
+serving qwen4-35b-a3b-shi4 on http://127.0.0.1:8000/v1 (port 8000)
+```
+
+From a second terminal:
+
+```sh
+curl -s http://127.0.0.1:8000/v1/models
+```
+
+Expect model id `qwen4-35b-a3b-shi4` and `max_model_len` 65536. Leave that server running. Open WebUI, Pi, and Hermes share it.
+
+Start Open WebUI the same way if it is not already up:
+
+```sh
+distrobox enter arch
+cd /home/deck/ryzen32gb/build/open-webui
+DATA_DIR="$HOME/.local/share/open-webui" \
+  .venv/bin/open-webui serve --host 127.0.0.1 --port 8080
+```
+
+Then open Firefox at `http://127.0.0.1:8080`.
+
+### Stop a hand-started server
+
+Stop Open WebUI first if it is running, then stop Qwen4. In the serve terminals, Ctrl-C is enough. From another terminal:
+
+```sh
+pkill -f '/home/deck/ryzen32gb/build/open-webui/.venv/bin/open-webui serve'
+pkill -f '/home/deck/ryzen32gb/build/shifter-780m/scripts/serve-qwen4.sh'
+```
+
+Confirm the ports are free and GTT use dropped:
+
+```sh
+ss -ltnp | grep -E ':8000|:8080' || true
+cat /sys/class/drm/card0/device/mem_info_gtt_used
+free -h
+```
+
+Idle GTT use returns to a few hundred MiB. The 24 GiB ceiling stays in place.
+
+### Start and stop with the user services
+
+After step 11, linger keeps the user services running across boot. Prefer these commands for daily start and stop:
+
+```sh
+systemctl --user start qwen4.service open-webui.service
+systemctl --user is-active qwen4.service open-webui.service
+curl -s http://127.0.0.1:8000/v1/models
+```
+
+Stop before gaming:
+
+```sh
+systemctl --user stop open-webui.service qwen4.service
+```
+
+Restart after a unit-file change:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user restart qwen4.service open-webui.service
+```
+
+Follow the logs with:
+
+```sh
+journalctl --user -u qwen4.service -u open-webui.service -f
+```
+
+Stop a hand-started server before `systemctl --user start`, so ports 8000 and 8080 are free. One Qwen4 process is enough.
